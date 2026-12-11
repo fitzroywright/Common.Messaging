@@ -67,12 +67,13 @@ public sealed class MicrosoftGraphMailboxClient
         string? nextUrl = string.IsNullOrWhiteSpace(deltaLink) ? BuildInitialDeltaUrl() : deltaLink;
         string? completedDeltaLink = deltaLink;
         List<MicrosoftGraphInboundMessage> messages = [];
+        int pageSize = Math.Clamp(options.InboundPageSize, 1, 100);
 
         while (!string.IsNullOrWhiteSpace(nextUrl))
         {
             using HttpRequestMessage request = new(HttpMethod.Get, nextUrl);
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
-            request.Headers.TryAddWithoutValidation("Prefer", "outlook.body-content-type=\"text\"");
+            request.Headers.TryAddWithoutValidation("Prefer", $"outlook.body-content-type=\"text\", odata.maxpagesize={pageSize}");
             using HttpResponseMessage response = await httpClient.SendAsync(request, cancellationToken).ConfigureAwait(false);
             if (response.StatusCode == HttpStatusCode.Gone && !string.IsNullOrWhiteSpace(deltaLink))
                 throw new MicrosoftGraphDeltaTokenExpiredException();
@@ -129,9 +130,8 @@ public sealed class MicrosoftGraphMailboxClient
 
     private string BuildInitialDeltaUrl()
     {
-        int pageSize = Math.Clamp(options.InboundPageSize, 1, 100);
         string mailbox = Uri.EscapeDataString(options.SenderUpn.Trim());
-        return $"https://graph.microsoft.com/v1.0/users/{mailbox}/mailFolders/inbox/messages/delta?$select=id,internetMessageId,conversationId,subject,receivedDateTime,from,toRecipients,ccRecipients,body,internetMessageHeaders,hasAttachments&$top={pageSize}";
+        return $"https://graph.microsoft.com/v1.0/users/{mailbox}/mailFolders/inbox/messages/delta?$select=id,internetMessageId,conversationId,subject,receivedDateTime,from,toRecipients,ccRecipients,body,internetMessageHeaders,hasAttachments";
     }
 
     private async Task<IReadOnlyList<MicrosoftGraphInboundAttachment>> GetAttachmentsAsync(string token, string messageId, CancellationToken cancellationToken)
@@ -198,8 +198,7 @@ public sealed class MicrosoftGraphMailboxClient
         new string(value.Take(128).Select(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' ? c : '_').ToArray());
 
     private static bool IsUsable(GraphMessage m) =>
-        !string.IsNullOrWhiteSpace(m.Id) && !string.IsNullOrWhiteSpace(m.From?.EmailAddress?.Address) &&
-        (m.ToRecipients.Count > 0 || m.CcRecipients.Count > 0) && !string.IsNullOrWhiteSpace(m.Subject) && !string.IsNullOrWhiteSpace(m.Body?.Content);
+        !string.IsNullOrWhiteSpace(m.Id) && !string.IsNullOrWhiteSpace(m.From?.EmailAddress?.Address);
 
     private static MicrosoftGraphInboundMessage ToInboundMessage(GraphMessage m, IReadOnlyList<MicrosoftGraphInboundAttachment> attachments)
     {
@@ -208,7 +207,7 @@ public sealed class MicrosoftGraphMailboxClient
             address, Addresses(m.ToRecipients), Addresses(m.CcRecipients),
             m.InternetMessageHeaders.Where(x => !string.IsNullOrWhiteSpace(x.Name)).GroupBy(x => x.Name!, StringComparer.OrdinalIgnoreCase)
                 .ToDictionary(g => g.Key, g => g.Last().Value ?? string.Empty, StringComparer.OrdinalIgnoreCase),
-            m.Subject!, m.Body!.Content, m.ReceivedDateTime ?? DateTimeOffset.UtcNow, attachments, m.Id);
+            string.IsNullOrWhiteSpace(m.Subject) ? "(no subject)" : m.Subject, m.Body?.Content ?? string.Empty, m.ReceivedDateTime ?? DateTimeOffset.UtcNow, attachments, m.Id);
     }
 
     private static IReadOnlyList<string> Addresses(IEnumerable<GraphRecipient> values) =>

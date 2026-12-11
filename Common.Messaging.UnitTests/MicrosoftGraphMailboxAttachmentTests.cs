@@ -19,6 +19,20 @@ public sealed class MicrosoftGraphMailboxAttachmentTests
         Assert.Equal(2, handler.AttachmentRequests);
     }
 
+    [Fact]
+    public async Task InitialDeltaFollowsEveryPageAndKeepsMessagesWithoutSubjectOrVisibleRecipients()
+    {
+        var handler = new Handler { PaginateInbox = true };
+        var batch = await Create(handler).GetInboxChangesAsync(null);
+
+        Assert.Equal("full-checkpoint", batch.DeltaLink);
+        Assert.Equal(2, batch.Messages.Count);
+        Assert.Equal("(no subject)", batch.Messages[0].Subject);
+        Assert.Empty(batch.Messages[0].ToAddresses);
+        Assert.Empty(batch.Messages[0].Body);
+        Assert.Equal("second", batch.Messages[1].ProviderMessageId);
+    }
+
     [Theory]
     [InlineData(false)]
     [InlineData(true)]
@@ -38,6 +52,7 @@ public sealed class MicrosoftGraphMailboxAttachmentTests
 
     private sealed class Handler : HttpMessageHandler
     {
+        public bool PaginateInbox { get; init; }
         public bool Fail { get; init; }
         public bool NonJson { get; init; }
         public int AttachmentRequests { get; private set; }
@@ -47,6 +62,18 @@ public sealed class MicrosoftGraphMailboxAttachmentTests
             var uri = request.RequestUri!;
             if (uri.Host == "login.microsoftonline.com") return Response("{\"access_token\":\"test-token\"}");
             Assert.Equal("graph.microsoft.com", uri.Host);
+            if (PaginateInbox)
+            {
+                Assert.DoesNotContain("$top", Uri.UnescapeDataString(uri.Query));
+                Assert.Contains("odata.maxpagesize=", Assert.Single(request.Headers.GetValues("Prefer")));
+                if (uri.Query.Contains("skiptoken"))
+                    return Response("""
+                        {"value":[{"id":"second","from":{"emailAddress":{"address":"client@outside.test"}}}],"@odata.deltaLink":"full-checkpoint"}
+                        """);
+                return Response("""
+                    {"value":[{"id":"first","from":{"emailAddress":{"address":"client@outside.test"}}}],"@odata.nextLink":"https://graph.microsoft.com/v1.0/delta?$skiptoken=next"}
+                    """);
+            }
             if (!uri.AbsolutePath.EndsWith("/attachments"))
                 return Response("""
                     {"value":[{"id":"provider-id","internetMessageId":"internet-id","subject":"Test","from":{"emailAddress":{"address":"client@outside.test"}},"toRecipients":[{"emailAddress":{"address":"hub@studio.test"}}],"body":{"content":"Test body"},"hasAttachments":true}],"@odata.deltaLink":"checkpoint"}
